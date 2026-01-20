@@ -100,6 +100,173 @@ AGENT ARCHITECTURE
    └─ Use Case: Employee requests for business analytics
 
 
+ARCHITECTURE DECISION RATIONALE
+================================================================================
+This section explains the decision-making process that led to the chosen
+multi-agent architecture, including design alternatives considered and the
+rationale for key architectural choices.
+
+WHY MULTI-AGENT ARCHITECTURE?
+────────────────────────────────────────────────────────────────────────────
+
+ALTERNATIVE 1: MONOLITHIC SINGLE-AGENT APPROACH
+├─ Description: One agent with all tools and logic
+├─ Rejected Because:
+│  ├─ Tool overload: 8+ tools overwhelms agent context window
+│  ├─ Poor separation of concerns: Business logic mixed with data access
+│  ├─ Difficult debugging: Cannot isolate failures to specific domains
+│  └─ Inflexible: Changes to inventory logic affect quotation logic
+└─ Verdict: Not scalable for complex business workflows
+
+ALTERNATIVE 2: PIPELINE ARCHITECTURE (LINEAR WORKFLOW)
+├─ Description: Fixed sequence of agents (Inventory → Quote → Transaction)
+├─ Rejected Because:
+│  ├─ Inflexible: Cannot handle conditional workflows
+│  ├─ No branching: Report requests require completely different flow
+│  ├─ Tight coupling: Each agent depends on exact output format from previous
+│  └─ Poor error handling: One failure breaks entire pipeline
+└─ Verdict: Too rigid for dynamic business logic
+
+SELECTED APPROACH: ORCHESTRATOR PATTERN WITH SPECIALIZED AGENTS
+├─ Description: Central orchestrator coordinates 4 specialized worker agents
+├─ Selected Because:
+│  ├─ Flexibility: Orchestrator can route to different workflows dynamically
+│  ├─ Modularity: Each agent has clear, bounded responsibility
+│  ├─ Scalability: New agents (e.g., shipping, notifications) easily added
+│  ├─ Error isolation: Agent failures don't cascade to other domains
+│  ├─ Parallel potential: Multiple agents can work concurrently (future)
+│  └─ Maintainability: Changes to quotation logic don't affect inventory logic
+└─ Trade-offs Accepted:
+   ├─ Increased complexity: More agents means more coordination overhead
+   ├─ Data marshaling: Need to parse and validate JSON between agents
+   └─ Debugging difficulty: Multi-hop calls harder to trace than single agent
+
+WHY CODEAGENT VS. TOOLCALLINGAGENT?
+────────────────────────────────────────────────────────────────────────────
+
+DESIGN PRINCIPLE: Match agent type to complexity of business logic required
+
+CODEAGENT SELECTED FOR:
+├─ Inventory Manager Agent
+│  └─ Rationale:
+│     ├─ Complex conditional logic: Nested if/else for availability checking
+│     ├─ Multi-step calculations: Stock level - requested qty - min level
+│     ├─ Loop requirements: Iterate through customer items, check each
+│     └─ Intermediate variables: Store reorder_amount, delivery_date, status
+│
+├─ Quotation Agent
+│  └─ Rationale:
+│     ├─ Mathematical operations: Discount calculations, total aggregation
+│     ├─ Conditional branching: Historical discount vs. size-based discount
+│     ├─ Classification logic: Categorize order as small/medium/large
+│     └─ Data transformation: Convert item list to quote structure
+│
+└─ Transaction Agent
+   └─ Rationale:
+      ├─ Validation chains: Check required fields, quantity > 0, price > 0
+      ├─ Conditional execution: Only process if balance check passes
+      ├─ State tracking: Count successes/failures across items
+      └─ Error aggregation: Collect all rejection reasons
+
+TOOLCALLINGAGENT SELECTED FOR:
+├─ Orchestrator Agent
+│  └─ Rationale:
+│     ├─ Coordination role: Calls other agents, no complex logic itself
+│     ├─ Simple dispatching: Route based on request type classification
+│     └─ Response assembly: Straightforward text concatenation
+│
+└─ Report Agent
+   └─ Rationale:
+      ├─ Single-tool use case: Only calls create_financial_report
+      ├─ No complex logic: Direct pass-through of user request
+      └─ Simplicity: ToolCallingAgent reduces overhead for trivial tasks
+
+WHY NOT USE CODEAGENT FOR EVERYTHING?
+├─ Overhead: CodeAgent generates Python code, adds latency for simple tasks
+├─ Complexity: Orchestrator doesn't need code generation capabilities
+└─ Clarity: ToolCallingAgent makes simple delegation more transparent
+
+WHY SIX-PHASE ORDER WORKFLOW?
+────────────────────────────────────────────────────────────────────────────
+
+ALTERNATIVE: THREE-PHASE WORKFLOW (Check → Quote → Sell)
+├─ Rejected Because:
+│  ├─ Inventory gaps: No mechanism to restock for customer orders
+│  ├─ Min stock violations: Stock drops below minimum, future orders fail
+│  └─ Cash optimization: Missed opportunity to restock during order processing
+
+SELECTED: SIX-PHASE WORKFLOW WITH PROACTIVE RESTOCKING
+├─ Phase 1 (Inventory Analysis): Identifies availability and reorder needs
+├─ Phase 2 (Customer Reorders): Restocks items needed for THIS customer order
+├─ Phase 3 (Quotation): Prices items that are now available (post-restock)
+├─ Phase 4 (Sales): Processes customer payment and inventory reduction
+├─ Phase 5 (Min Stock Replenishment): Restocks to maintain operational levels
+├─ Phase 6 (Response): Communicates results professionally to customer
+└─ Benefits:
+   ├─ Maximize fulfillment: Restock in time for customer delivery
+   ├─ Prevent stockouts: Maintain minimum inventory levels automatically
+   ├─ Optimize cash: Only restock when needed, avoid excess inventory
+   └─ Customer satisfaction: Higher fulfillment rate with proactive restocking
+
+WHY STRUCTURED JSON FOR INTER-AGENT COMMUNICATION?
+────────────────────────────────────────────────────────────────────────────
+
+ALTERNATIVE: NATURAL LANGUAGE AGENT-TO-AGENT COMMUNICATION
+├─ Description: Agents communicate in prose, like chat messages
+├─ Rejected Because:
+│  ├─ Parsing fragility: LLMs inconsistently format numeric values
+│  ├─ Data loss: Prices like "around $20" lose precision
+│  ├─ Unreliable extraction: Regex/heuristics fail on creative phrasing
+│  └─ Debugging nightmare: Cannot validate schema compliance
+
+SELECTED: STRUCTURED JSON WITH EXPLICIT SCHEMAS
+├─ Benefits:
+│  ├─ Type safety: Validate required fields, data types
+│  ├─ Precision: Exact numeric values (no "approximately")
+│  ├─ Debuggability: Print JSON at each phase to trace data flow
+│  ├─ Validation: Immediately detect missing/invalid data
+│  └─ Reliability: Consistent format regardless of LLM creativity
+└─ Trade-off: Requires careful prompting to ensure agents output valid JSON
+
+WHY HELPER FUNCTIONS SEPARATED FROM TOOLS?
+────────────────────────────────────────────────────────────────────────────
+
+DESIGN PRINCIPLE: Agents use tools; tools use helpers; never expose internal
+implementation details directly to agents.
+
+SEPARATION RATIONALE:
+├─ Abstraction: Tools provide high-level business operations
+│  └─ Example: check_stock (tool) vs. get_stock_level (helper)
+│     ├─ Tool: "Check stock for this item as of this date"
+│     └─ Helper: "Calculate stock from transaction history SQL query"
+│
+├─ Simplicity: Agents don't need to know database schema
+│  └─ Example: Agent calls find_matching_items, not raw SQL queries
+│
+├─ Reusability: Multiple tools share same helpers
+│  └─ Example: get_stock_level used by check_stock, get_item_information
+│
+└─ Maintainability: Change database schema → update helpers, tools unchanged
+
+ALTERNATIVE CONSIDERED: AGENTS DIRECTLY ACCESS DATABASE
+├─ Rejected Because:
+│  ├─ Security: Exposes database credentials to LLM context
+│  ├─ Complexity: Agents must learn SQL syntax and schema
+│  ├─ Fragility: Schema changes break all agent prompts
+│  └─ Coupling: Business logic intertwined with data layer
+
+
+CRITICAL ARCHITECTURAL DECISIONS SUMMARY
+────────────────────────────────────────────────────────────────────────────
+
+1. ORCHESTRATOR PATTERN: Enables flexible routing and workflow composition
+2. SPECIALIZED AGENTS: Each agent owns one business domain (inventory, quotes, etc.)
+3. AGENT TYPE SELECTION: CodeAgent for complex logic, ToolCallingAgent for simple dispatch
+4. SIX-PHASE WORKFLOW: Proactive restocking maximizes fulfillment and prevents stockouts
+5. STRUCTURED JSON: Ensures reliable data exchange between agents
+6. TOOL/HELPER SEPARATION: Abstracts implementation details, improves maintainability
+
+
 TOOL CATALOG
 ================================================================================
 
@@ -234,6 +401,91 @@ BUSINESS LOGIC
 ├─ get_supplier_delivery_date() - Calculate delivery ETA based on quantity
 ├─ calculate_inventory_value() - Sum total inventory worth
 └─ get_top_selling_products() - Analyze sales patterns
+
+
+VISUAL DIAGRAM REFERENCE
+================================================================================
+This system architecture is visually documented in the diagram file:
+multi_agent_flow_diagram.png
+
+DIAGRAM STRUCTURE EXPLANATION
+────────────────────────────────────────────────────────────────────────────
+
+The visual diagram illustrates the complete agent workflow using a hierarchical
+layout with the following components:
+
+LAYER 1: CUSTOMER INTERFACE
+└─ Customer node represents the external user initiating requests
+
+LAYER 2: CENTRAL ORCHESTRATION
+└─ Orchestrator Agent (blue) receives all requests and coordinates responses
+   ├─ Receives customer requests (Step 1)
+   └─ Returns final responses (Step 9)
+
+LAYER 3: SPECIALIZED WORKER AGENTS (horizontal row)
+├─ Inventory Manager Agent (teal)
+│  └─ Handles Steps 2-3: Stock checking and inventory assessment
+├─ Transaction Agent (coral)
+│  └─ Handles Steps 4-5 and Step 8: Stock orders and sales processing
+├─ Quotation Agent (orange)
+│  └─ Handles Steps 6-7: Price calculation and quote generation
+└─ Report Agent (purple)
+   └─ Handles financial report requests (dotted line - separate workflow)
+
+LAYER 4: TOOL LAYER (grouped by agent)
+Each agent has dedicated tools displayed below it:
+├─ Inventory Agent Tools (light teal):
+│  ├─ find_matching_items: Product name matching
+│  ├─ check_stock: Availability verification
+│  ├─ get_item_information: Item details retrieval
+│  └─ check_reorder_delivery_date: Supplier timeline estimation
+├─ Transaction Agent Tools (light coral):
+│  └─ process_order_transaction: Financial transaction execution
+├─ Quotation Agent Tools (light yellow):
+│  ├─ generate_quote: Price calculation with discounts
+│  └─ get_relevant_quote_history: Historical quote search
+└─ Report Agent Tools (light purple):
+   └─ create_financial_report: Financial analysis generation
+
+VISUAL DESIGN ELEMENTS
+────────────────────────────────────────────────────────────────────────────
+
+COLOR CODING:
+├─ Dark gray: Customer (external entity)
+├─ Blue: Orchestrator (central coordinator)
+├─ Teal: Inventory management domain
+├─ Coral: Transaction processing domain
+├─ Orange: Quotation domain
+└─ Purple: Reporting domain
+
+ARROW TYPES:
+├─ Solid arrows (→): Primary order processing workflow (Steps 1-9)
+└─ Dotted arrows (-.->): Secondary reporting workflow (employee requests)
+
+NUMBERED WORKFLOW:
+The diagram shows numbered steps (1-9) indicating the sequence of operations
+for a customer order request:
+1. Customer sends request to Orchestrator
+2. Orchestrator requests stock check from Inventory Agent
+3. Inventory Agent returns inventory summary to Orchestrator
+4. Orchestrator requests stock order creation from Transaction Agent (if needed)
+5. Transaction Agent confirms stock order to Orchestrator
+6. Orchestrator requests quote generation from Quotation Agent
+7. Quotation Agent returns quote confirmation to Orchestrator
+8. Orchestrator requests sales order creation from Transaction Agent
+9. Orchestrator sends final response to Customer
+
+
+DIAGRAM INTERPRETATION GUIDE
+────────────────────────────────────────────────────────────────────────────
+
+HOW TO READ THE WORKFLOW:
+1. Start at the Customer node (top)
+2. Follow solid arrows for order processing workflow
+3. Follow dotted arrows for financial reporting workflow
+4. Numbers on arrows indicate execution sequence
+5. Agent boxes show responsibilities and agent type
+6. Tool boxes show technical implementation details
 
 
 WORKFLOW DIAGRAMS
