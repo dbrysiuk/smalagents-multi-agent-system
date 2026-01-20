@@ -92,3 +92,9 @@ Make sure to submit the following files:
 4. Outputs from your test run (like `test_results.csv`)
 
 ---
+
+## License
+
+Copyright © 2012 - 2024, Udacity, Inc.
+
+This project is licensed under the **Attribution-NonCommercial-NoDerivatives 4.0 International (CC BY-NC-ND 4.0)** License. See [LICENSE.md](LICENSE.md) for full details.

@@ -986,8 +986,8 @@ class InventoryManagerAgent(CodeAgent):
         super().__init__(
             tools=tools,
             model=model,
-            planning_interval=0, # No re-planning for speed
-            max_steps=15, # Reduced for speed
+            planning_interval=3, # Plan the 3 steps from instruction
+            max_steps=10, # Allow enough steps for complex workflow
             verbosity_level=0, # Minimal output for speed
             instructions=instructions
         )
@@ -1094,7 +1094,7 @@ class TransactionAgent(ToolCallingAgent):
             tools=tools,
             model=model,
             instructions=instructions,
-            planning_interval=0,
+            planning_interval=2,
             verbosity_level=0
         )
 
@@ -1253,7 +1253,7 @@ class QuotationAgent(CodeAgent):
             tools=tools,
             model=model,
             instructions=instructions,
-            planning_interval=0,
+            planning_interval=5,
             verbosity_level=0,
             description="Generate quotes with bulk discounts based on historical patterns."
         )
@@ -1747,17 +1747,19 @@ class OrchestratorAgent(ToolCallingAgent):
         # Build response parts
         response_parts = []
 
-        # 1. Greeting
-        order_size = quote_summary.get('order_size_type', 'small')
-        if order_size == 'large':
-            response_parts.append("Thank you for your large order. We have calculated the costs for ")
-        else:
-            response_parts.append("Thank you for your order. We have calculated the costs for ")
-
-        # 2. Item list
+        # Check if there are any successful items
         successful_items = [item for item in items if item.get('quotation_status') == 'success']
+        order_size = quote_summary.get('order_size_type', 'small')
 
+        # 1. Greeting and item list
         if successful_items:
+            # Greeting with "We have calculated the costs for" when we have items
+            if order_size == 'large':
+                response_parts.append("Thank you for your large order. We have calculated the costs for ")
+            else:
+                response_parts.append("Thank you for your order. We have calculated the costs for ")
+
+            # 2. Item list
             item_descriptions = [
                 f"{item['quantity']} of {item['item_name']} at ${item['new_unit_price']:.2f}"
                 for item in successful_items
@@ -1769,6 +1771,9 @@ class OrchestratorAgent(ToolCallingAgent):
                 response_parts.append(f"{item_descriptions[0]} and {item_descriptions[1]}. ")
             else:
                 response_parts.append(", ".join(item_descriptions[:-1]) + f", and {item_descriptions[-1]}. ")
+        else:
+            # No successful items - different greeting
+            response_parts.append("Thank you for your order. ")
 
         # 3. Discount notice with rationale
         discount = quote_summary.get('discount_percentage', 0)
@@ -1833,6 +1838,10 @@ class OrchestratorAgent(ToolCallingAgent):
                     problematic_items.append((name, qty, reason))
 
         if problematic_items:
+            # If no successful items, provide a clearer message
+            if not successful_items:
+                response_parts.append("Unfortunately, we cannot fulfill any items from your order at this time. ")
+
             response_parts.append("Sorry, we were unable to process your order for the following items: ")
 
             # Build descriptions with reasons
