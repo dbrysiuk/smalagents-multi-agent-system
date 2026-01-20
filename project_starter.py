@@ -676,6 +676,28 @@ def find_matching_items(search_query: str) -> list[str]:
 
 
 @tool
+def check_reorder_delivery_date(quantity: int, order_date: str) -> str:
+    """
+    Get estimated supplier delivery date for an order quantity from a specific order date.
+
+    Args:
+        quantity: Number of units to order (must be positive)
+        order_date: Date when order is placed (YYYY-MM-DD format)
+
+    Returns:
+        Delivery date in YYYY-MM-DD format or error message
+    """
+    try:
+        if quantity <= 0:
+            return "Error: Quantity must be positive"
+
+        return get_supplier_delivery_date(order_date, quantity)
+
+    except Exception as e:
+        return f"Error: {str(e)}"
+
+
+@tool
 def check_stock(item_name: str, as_of_date: str) -> dict[str, int] | dict[str, str]:
     """
     Check inventory stock level for a specific item or all items.
@@ -915,7 +937,8 @@ class InventoryManagerAgent(CodeAgent):
         tools = [
             find_matching_items,
             check_stock,
-            get_item_information
+            get_item_information,
+            check_reorder_delivery_date
         ]
         instructions = """
         INVENTORY ORDER PROCESSING WORKFLOW:
@@ -1274,10 +1297,7 @@ class ReportAgent(ToolCallingAgent):
 
 
 class OrchestratorAgent(ToolCallingAgent):
-    def __init__(
-            self,
-            model: OpenAIServerModel
-    ):
+    def __init__(self, model: OpenAIServerModel):
         self.inventory_agent = InventoryManagerAgent(model)
         self.transaction_agent = TransactionAgent(model)
         self.quotation_agent = QuotationAgent(model)
@@ -1434,7 +1454,7 @@ class OrchestratorAgent(ToolCallingAgent):
            IF any such items exist:
                "Sorry, we were unable to process your order for: "
                For EACH problematic item:
-                   "{quantity} of {item_name}"
+                   "{quantity} of {item_name} "
         
         6. Closing:
            "We look forward to serving you."
@@ -1678,9 +1698,12 @@ class OrchestratorAgent(ToolCallingAgent):
         items_summary = inventory_summary.get('inventory_management_summary', {})
         items = items_summary.get('items', [])
 
+        # Filter items that require replenishment and have valid min_stock_check data
         replenish_items = [
             item for item in items
             if item.get('fulfillment_required') == True
+            and item.get('min_stock_check') is not None
+            and item['min_stock_check'].get('reorder_amount') is not None
         ]
 
         if not replenish_items:
@@ -1744,10 +1767,16 @@ class OrchestratorAgent(ToolCallingAgent):
             else:
                 response_parts.append(", ".join(item_descriptions[:-1]) + f", and {item_descriptions[-1]}. ")
 
-        # 3. Discount notice
+        # 3. Discount notice with rationale
         discount = quote_summary.get('discount_percentage', 0)
         if discount > 0:
-            response_parts.append(f"To reward your order, we are pleased to offer a {discount*100:.0f}% discount. ")
+            # Provide clear rationale for discount based on order characteristics
+            if order_size == 'large':
+                response_parts.append(f"Given the size of your order, we are pleased to offer a {discount*100:.0f}% bulk discount. ")
+            elif order_size == 'medium':
+                response_parts.append(f"To reward your business, we are pleased to offer a {discount*100:.0f}% discount. ")
+            else:
+                response_parts.append(f"We are pleased to offer a {discount*100:.0f}% discount on your order. ")
 
         # 4. Rounding notice
         if quote_summary.get('rounded', False):
@@ -1811,7 +1840,7 @@ class OrchestratorAgent(ToolCallingAgent):
 def run_test_scenarios():
     
     print("Initializing Database...")
-    init_database()
+    init_database(db_engine)
     try:
         quote_requests_sample = pd.read_csv("quote_requests_sample.csv")
         quote_requests_sample["request_date"] = pd.to_datetime(
@@ -1836,6 +1865,7 @@ def run_test_scenarios():
     ############
     ############
     ############
+    agent = OrchestratorAgent(model)
 
     results = []
     for idx, row in quote_requests_sample.iterrows():
@@ -1858,7 +1888,7 @@ def run_test_scenarios():
         ############
         ############
 
-        # response = call_your_multi_agent_system(request_with_date)
+        response = agent.process_request(request_with_date)
 
         # Update state
         report = generate_financial_report(request_date)
@@ -1893,68 +1923,5 @@ def run_test_scenarios():
     return results
 
 
-def test():
-    init_database(db_engine)
-    #inventory_agent = InventoryManagerAgent(model)
-    #response = inventory_agent.process_request("""
-    # would like to request the following paper supplies for the ceremony:
-
-     #   - 200 sheets of A4 glossy paper
- 
-    #I need these supplies delivered by April 15, 2025. Thank you.
-    #""")
-#
-#    transaction_agent = TransactionAgent(model)
-#    response = transaction_agent.handle_transaction("""
-#    Items that needed to be reordered:
-#    {
-#  "inventory_management_summary" : {
-#    "items" : [ {
-#      "item_name" : "Glossy paper",
-#      "reorder_details" : {
-#        "reorder_amount" : 50,
-#        "reorder_delivery_date" : null
-#      }
-#    }, {
-#      "item_name" : "A4",
-#      "unit_price" : 1.99,
-#      "reorder_details" : {
-#        "reorder_amount" : 50,
-#        "reorder_delivery_date" : null
-#      }
-#    } ],
-#    "delivery_date" : "2025-04-15",
-#    "date_of_request" : "2025-01-20"
-#  }
-#}
-#    """)
-#
-#    agent = QuotationAgent(model)
-#    response = agent.handle_transaction("""
-#    Job: office manager, event_type: ceremony
-#  "items" : [ {
-#    "item_name" : "Glossy paper",
-#    "quantity_requested" : 200,
-#    "unit_price" : 1.99
-#  },
-#{
-#"item_name" : "Cardstock",
-#"quantity_requested" : 500,
-#"unit_price" : 5.99
-#}]
-#    """)
-    agent = OrchestratorAgent(model)
-    response = agent.process_request("""
-    Office manager,small,ceremony,"I would like to request the following paper supplies for the ceremony: 
-    
-    - 200 sheets of A4 glossy paper
-    - 100 sheets of heavy cardstock (white)
-    - 100 sheets of colored paper (assorted colors)
-    
-    I need these supplies delivered by April 15, 2025. Thank you." ORDER REQUEST DAY: 04/01/25
-    """)
-    print(response)
-
 if __name__ == "__main__":
-    #results = run_test_scenarios()
-    test()
+    results = run_test_scenarios()
