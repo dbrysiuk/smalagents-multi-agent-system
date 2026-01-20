@@ -986,9 +986,9 @@ class InventoryManagerAgent(CodeAgent):
         super().__init__(
             tools=tools,
             model=model,
-            planning_interval=3, # Plan the 3 steps from instruction
-            max_steps=20, # Allow enough steps for complex workflow
-            verbosity_level=2, # Show detailed reasoning
+            planning_interval=0, # No re-planning for speed
+            max_steps=15, # Reduced for speed
+            verbosity_level=0, # Minimal output for speed
             instructions=instructions
         )
 
@@ -1094,8 +1094,8 @@ class TransactionAgent(ToolCallingAgent):
             tools=tools,
             model=model,
             instructions=instructions,
-            planning_interval=2,
-            verbosity_level=2
+            planning_interval=0,
+            verbosity_level=0
         )
 
     def handle_transaction(self, transaction_request: str) -> Dict[str, Any]:
@@ -1199,27 +1199,44 @@ class QuotationAgent(CodeAgent):
         
         PHASE 4: GENERATE QUOTES
         For EACH valid item:
-        
+
         Call: generate_quote(
             item_name=item_name,
-            unit_price=unit_price,
             quantity=requested_quantity,
-            discount_percentage=discount_percentage
+            unit_price=unit_price,
+            discount=discount_percentage
         )
-        
-        Store returned values:
-        - new_item_price (unit price after discount)
-        - price_total (original total)
-        - new_price_total (discounted total)
-        
+
+        IMPORTANT: The generate_quote tool returns a dictionary with these fields:
+        - item_name: str
+        - quantity: int (NOT requested_quantity)
+        - unit_price: float (original unit price)
+        - new_unit_price: float (discounted unit price)
+        - total_price: float (original total)
+        - new_total_price: float (discounted total)
+        - discount: float (discount percentage applied)
+        - rounded: bool (whether rounding was applied)
+
+        You MUST use ALL fields from generate_quote in your final output.
+        Add quotation_status: "success" to each item returned by generate_quote.
+
         PHASE 5 CALCULATE GRAND TOTALS
-        Sum across ALL successfully processed items:
-        - total_price = sum(price_total)
-        - new_total_price = sum(new_price_total)
-        - rounded IF one of the items is true then True otherwise False
-        
+        Sum across ALL successfully processed items from generate_quote:
+        - total_price = sum(item["total_price"])
+        - new_total_price = sum(item["new_total_price"])
+        - rounded = any(item["rounded"] for item in items)
+
         PHASE 6: FINAL SUMMARY
-        Return JSON with ALL items (both processed and rejected) and detailed decision points.
+        Return JSON with ALL items (including ALL fields from generate_quote) and detailed decision points.
+
+        Each item in the items array MUST include ALL these fields from generate_quote:
+        - item_name
+        - quantity (from generate_quote, NOT requested_quantity)
+        - unit_price
+        - new_unit_price
+        - total_price
+        - new_total_price
+        - quotation_status: "success"
         
         IMPORTANT RULES:
         1. NEVER invent values for missing fields
@@ -1236,8 +1253,8 @@ class QuotationAgent(CodeAgent):
             tools=tools,
             model=model,
             instructions=instructions,
-            planning_interval=5,
-            verbosity_level=2,
+            planning_interval=0,
+            verbosity_level=0,
             description="Generate quotes with bulk discounts based on historical patterns."
         )
 
@@ -1518,56 +1535,33 @@ class OrchestratorAgent(ToolCallingAgent):
 
     def _handle_order_request(self, request: str) -> str:
         """Handle customer order requests - orchestrates full workflow"""
-        print("Processing ORDER request")
-        print("=" * 80)
-
         # STEP 1: Inventory Analysis
-        print("\n STEP 1: Analyzing Inventory")
-        print("─" * 80)
         inventory_result = self.inventory_agent.process_request(request)
         inventory_summary = self._parse_json(inventory_result)
-        print(f"✓ Inventory analyzed: {len(inventory_summary.get('inventory_management_summary', {}).get('items', []))} items")
 
         # STEP 2: Customer Reorders
-        print("\n STEP 2: Processing Customer Reorders")
-        print("─" * 80)
         customer_reorder_results = self._process_customer_reorders(inventory_summary)
-        print(f"✓ Processed {len(customer_reorder_results.get('items', []))} reorder transactions")
 
         # STEP 3: Generate Quotation
-        print("\n STEP 3: Generating Customer Quotation")
-        print("─" * 80)
         quotation_results = self._generate_quotation(
             inventory_summary,
             customer_reorder_results,
             request
         )
-        print(f"✓ Quotation generated with {quotation_results.get('quotation_summary', {}).get('discount_percentage', 0)*100}% discount")
 
         # STEP 4: Sales Transaction
-        print("\n STEP 4: Processing Sales Transaction")
-        print("─" * 80)
         sales_results = self._process_sales(quotation_results)
-        print(f"✓ Sales transactions processed")
 
         # STEP 5: Min Stock Replenishment
-        print("\n STEP 5: Processing Min Stock Replenishment")
-        print("─" * 80)
         replenishment_results = self._process_replenishment(inventory_summary)
-        print(f"✓ Replenishment orders processed")
 
         # STEP 6: Generate Response
-        print("\n STEP 6: Generating Customer Response")
-        print("─" * 80)
         response = self._generate_customer_response(
             quotation_results,
             inventory_summary,
             sales_results,
             customer_reorder_results
         )
-
-        print("=" * 80)
-        print("Order processing complete <3")
 
         return response
 
@@ -1736,7 +1730,16 @@ class OrchestratorAgent(ToolCallingAgent):
             sales_results: Dict,
             reorder_results: Dict
     ) -> str:
-        """Generate friendly, professional customer response"""
+        """
+        Generate friendly, professional customer response with detailed rejection reasons.
+
+        Includes:
+        - Item list with pricing
+        - Discount rationale (if applicable)
+        - Rounding notice (if applicable)
+        - Detailed rejection reasons for items that couldn't be processed
+        - Professional closing
+        """
 
         quote_summary = quotation_results.get('quotation_summary', {})
         items = quote_summary.get('items', [])
@@ -1772,39 +1775,77 @@ class OrchestratorAgent(ToolCallingAgent):
         if discount > 0:
             # Provide clear rationale for discount based on order characteristics
             if order_size == 'large':
-                response_parts.append(f"Given the size of your order, we are pleased to offer a {discount*100:.0f}% bulk discount. ")
+                response_parts.append(f"Given the size of your order, we are pleased to offer a {discount}% bulk discount. ")
             elif order_size == 'medium':
-                response_parts.append(f"To reward your business, we are pleased to offer a {discount*100:.0f}% discount. ")
+                response_parts.append(f"To reward your business, we are pleased to offer a {discount}% discount. ")
             else:
-                response_parts.append(f"We are pleased to offer a {discount*100:.0f}% discount on your order. ")
+                response_parts.append(f"We are pleased to offer a {discount}% discount on your order. ")
 
         # 4. Rounding notice
         if quote_summary.get('rounded', False):
             new_total = quote_summary.get('new_total_price', 0)
             response_parts.append(f"We have rounded up the total amount to a more budget-friendly ${new_total:.2f}. ")
 
-        # 5. Error/rejection notice
+        # 5. Error/rejection notice with reasons
         problematic_items = []
 
         # Check inventory for unavailable items
         inv_items = inventory_summary.get('inventory_management_summary', {}).get('items', [])
         for item in inv_items:
             if item.get('availability_status') == 'not_available':
-                problematic_items.append((item['item_name'], item.get('quantity_requested', 0)))
+                qty = item.get('quantity_requested', 0)
+                name = item['item_name']
+                reason = "insufficient stock and cannot restock in time for your delivery date"
+                problematic_items.append((name, qty, reason))
 
         # Check quotation for rejected items
         for item in items:
             if item.get('quotation_status') in ['rejected', 'failed']:
-                problematic_items.append((item['item_name'], item.get('quantity', 0)))
+                qty = item.get('quantity', 0)
+                name = item['item_name']
+                # Determine specific reason based on context
+                if 'error' in str(item).lower() or item.get('quotation_status') == 'failed':
+                    reason = "item not available in our inventory"
+                else:
+                    reason = "missing required information"
+                problematic_items.append((name, qty, reason))
+
+        # Check sales transaction results for failures
+        sales_items = sales_results.get('transaction_summary', {}).get('items', [])
+        for item in sales_items:
+            if item.get('transaction_status') in ['rejected', 'failed']:
+                # Only add if not already in problematic_items
+                name = item['item_name']
+                if not any(p[0] == name for p in problematic_items):
+                    qty = item.get('quantity', 0)
+                    reason = "transaction processing error"
+                    problematic_items.append((name, qty, reason))
+
+        # Check customer reorder results for failures
+        reorder_items = reorder_results.get('transaction_summary', {}).get('items', [])
+        for item in reorder_items:
+            if item.get('transaction_status') in ['rejected', 'failed']:
+                # Only add if not already in problematic_items
+                name = item['item_name']
+                if not any(p[0] == name for p in problematic_items):
+                    qty = item.get('quantity', 0)
+                    reason = "unable to restock in time"
+                    problematic_items.append((name, qty, reason))
 
         if problematic_items:
-            response_parts.append("Sorry, we were unable to process your order for ")
-            problem_descriptions = [f"{qty} of {name}" for name, qty in problematic_items]
+            response_parts.append("Sorry, we were unable to process your order for the following items: ")
+
+            # Build descriptions with reasons
+            problem_descriptions = []
+            for name, qty, reason in problematic_items:
+                problem_descriptions.append(f"{qty} of {name} ({reason})")
 
             if len(problem_descriptions) == 1:
                 response_parts.append(problem_descriptions[0] + ". ")
+            elif len(problem_descriptions) == 2:
+                response_parts.append(f"{problem_descriptions[0]} and {problem_descriptions[1]}. ")
             else:
-                response_parts.append(", ".join(problem_descriptions[:-1]) + f" and {problem_descriptions[-1]}. ")
+                response_parts.append(", ".join(problem_descriptions[:-1]) + f", and {problem_descriptions[-1]}. ")
 
         # 6. Closing
         response_parts.append("We look forward to serving you.")
@@ -1870,34 +1911,16 @@ def run_test_scenarios():
     results = []
     for idx, row in quote_requests_sample.iterrows():
         request_date = row["request_date"].strftime("%Y-%m-%d")
-
-        print(f"\n=== Request {idx+1} ===")
-        print(f"Context: {row['job']} organizing {row['event']}")
-        print(f"Request Date: {request_date}")
-        print(f"Cash Balance: ${current_cash:.2f}")
-        print(f"Inventory Value: ${current_inventory:.2f}")
+        print(f"Processing request {idx+1}/{len(quote_requests_sample)}...")
 
         # Process request
         request_with_date = f"{row['request']} (Date of request: {request_date})"
-
-        ############
-        ############
-        ############
-        # USE YOUR MULTI AGENT SYSTEM TO HANDLE THE REQUEST
-        ############
-        ############
-        ############
-
         response = agent.process_request(request_with_date)
 
         # Update state
         report = generate_financial_report(request_date)
         current_cash = report["cash_balance"]
         current_inventory = report["inventory_value"]
-
-        print(f"Response: {response}")
-        print(f"Updated Cash: ${current_cash:.2f}")
-        print(f"Updated Inventory: ${current_inventory:.2f}")
 
         results.append(
             {
@@ -1908,8 +1931,6 @@ def run_test_scenarios():
                 "response": response,
             }
         )
-
-        time.sleep(1)
 
     # Final report
     final_date = quote_requests_sample["request_date"].max().strftime("%Y-%m-%d")
